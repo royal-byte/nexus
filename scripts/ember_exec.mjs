@@ -38,7 +38,7 @@ const READ_ONLY_TOOLS = new Set([
 
 function parseArgs(argv) {
   const opts = {
-    model: DEFAULT_MODEL,
+    model: process.env.EMBER_MODEL || DEFAULT_MODEL,
     cwd: process.cwd(),
     session: null,
     title: null,
@@ -76,7 +76,7 @@ function parseArgs(argv) {
           '  --cwd <dir>               Working directory (default: current dir)',
           '  --session, -s <id>        Continue an existing OpenCode session',
           '  --title <text>            Session title in OpenCode Desktop',
-          `  --model, -m <id>          Model ID (default: ${DEFAULT_MODEL})`,
+          `  --model, -m <id>          Model ID (default: $EMBER_MODEL or ${DEFAULT_MODEL})`,
           '  --worktree, -w <name>     Run in a new git worktree',
           '  --archived                Hide session from OpenCode Desktop list',
           `  --timeout <sec>           Timeout in seconds (default: ${DEFAULT_TIMEOUT_SEC})`,
