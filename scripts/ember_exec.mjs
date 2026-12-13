@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,32 @@ const DEFAULT_MODEL = 'opencode-go/muse-ember-1.1-free';
 const DEFAULT_TIMEOUT_SEC = 600;
 const MAX_SUMMARY_CHARS = 6000;
 const MAX_STDERR_CHARS = 1500;
+const FS_IGNORE_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.cache',
+  '.next',
+  '.nuxt',
+  '.wxt',
+]);
+const FS_MAX_FILES = 5000;
+const FS_HASH_MAX_BYTES = 5 * 1024 * 1024;
+const READ_ONLY_TOOLS = new Set([
+  'read',
+  'read_file',
+  'view',
+  'glob',
+  'grep',
+  'search',
+  'list',
+  'ls',
+  'find',
+  'webfetch',
+  'websearch',
+]);
 
 function parseArgs(argv) {
   const opts = {
@@ -108,13 +135,46 @@ function readPrompt(opts) {
   return '';
 }
 
-function parseJsonl(stdout) {
+function isOutsideCwd(cwd, candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim()) return null;
+  const resolved = path.resolve(cwd, candidatePath.trim());
+  const rel = path.relative(cwd, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return resolved;
+  return null;
+}
+
+function collectOutsideWritePaths(ev, cwd, outsideSet) {
+  const toolName = String(
+    ev.part?.tool ?? ev.part?.name ?? ev.tool ?? ev.name ?? ''
+  ).toLowerCase();
+  if (!toolName || READ_ONLY_TOOLS.has(toolName)) return;
+  const input = ev.part?.state?.input ?? ev.part?.input ?? ev.input ?? ev.args;
+  if (!input || typeof input !== 'object') return;
+  const keys = ['filePath', 'file_path', 'path', 'target_file', 'targetPath', 'destination', 'dest'];
+  for (const k of keys) {
+    const val = input[k];
+    if (typeof val === 'string') {
+      const outside = isOutsideCwd(cwd, val);
+      if (outside) outsideSet.add(outside);
+    }
+  }
+}
+
+function parseJsonl(stdout, cwd) {
   let sessionId = null;
-  const textChunks = [];
+  let currentStepTexts = [];
+  let lastNonEmptyStepText = '';
   let toolCalls = 0;
   let steps = 0;
   const tokens = { input: 0, output: 0, reasoning: 0 };
   const errors = [];
+  const outsideCwdSet = new Set();
+
+  const flushStep = () => {
+    const joined = currentStepTexts.join('\n').trim();
+    if (joined) lastNonEmptyStepText = joined;
+    currentStepTexts = [];
+  };
 
   for (const rawLine of (stdout || '').split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -132,12 +192,14 @@ function parseJsonl(stdout) {
 
     const type = ev.type || ev.part?.type;
     if (type === 'step_start' || type === 'step-start') {
+      flushStep();
       steps++;
     } else if (type === 'text') {
       const t = ev.part?.text ?? ev.text;
-      if (typeof t === 'string' && t.length > 0) textChunks.push(t);
+      if (typeof t === 'string' && t.length > 0) currentStepTexts.push(t);
     } else if (type === 'tool_use' || type === 'tool-use' || type === 'tool_call') {
       toolCalls++;
+      if (cwd) collectOutsideWritePaths(ev, cwd, outsideCwdSet);
     } else if (type === 'step_finish' || type === 'step-finish') {
       const tk = ev.part?.tokens || ev.tokens;
       if (tk && typeof tk === 'object') {
@@ -150,15 +212,104 @@ function parseJsonl(stdout) {
       errors.push(msg);
     }
   }
+  flushStep();
 
-  let summary = textChunks.join('\n').trim();
+  let summary = lastNonEmptyStepText;
   if (summary.length > MAX_SUMMARY_CHARS) {
     summary =
       summary.slice(0, MAX_SUMMARY_CHARS) +
       `\n...[truncated ${summary.length - MAX_SUMMARY_CHARS} chars]`;
   }
 
-  return { sessionId, summary, toolCalls, steps, tokens, errors };
+  return {
+    sessionId,
+    summary,
+    toolCalls,
+    steps,
+    tokens,
+    errors,
+    outsideCwdPaths: Array.from(outsideCwdSet).sort(),
+  };
+}
+
+function hashFileSmall(fullPath, size) {
+  if (size > FS_HASH_MAX_BYTES) return null;
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+function snapshotFs(cwd) {
+  const files = new Map();
+  let truncated = false;
+  const stack = [cwd];
+
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (FS_IGNORE_DIRS.has(ent.name)) continue;
+        stack.push(full);
+      } else if (ent.isFile()) {
+        if (files.size >= FS_MAX_FILES) {
+          truncated = true;
+          return { files, truncated };
+        }
+        try {
+          const stat = fs.statSync(full);
+          const rel = path.relative(cwd, full).replace(/\\/g, '/');
+          files.set(rel, {
+            size: stat.size,
+            mtimeMs: Math.trunc(stat.mtimeMs),
+            hash: hashFileSmall(full, stat.size),
+          });
+        } catch {
+          // transient file
+        }
+      }
+    }
+  }
+  return { files, truncated };
+}
+
+function diffFsSnapshots(before, after) {
+  if (!before || !after) {
+    return { enabled: false, added: [], changed: [], deleted: [], truncated: false };
+  }
+  const added = [];
+  const changed = [];
+  const deleted = [];
+
+  for (const [rel, a] of after.files.entries()) {
+    const b = before.files.get(rel);
+    if (!b) {
+      added.push(rel);
+    } else if (a.hash !== null && b.hash !== null) {
+      if (a.hash !== b.hash) changed.push(rel);
+    } else if (a.size !== b.size || a.mtimeMs !== b.mtimeMs) {
+      changed.push(rel);
+    }
+  }
+  for (const rel of before.files.keys()) {
+    if (!after.files.has(rel)) deleted.push(rel);
+  }
+  return {
+    enabled: true,
+    added: added.sort(),
+    changed: changed.sort(),
+    deleted: deleted.sort(),
+    truncated: before.truncated || after.truncated,
+  };
 }
 
 function snapshotGitDirty(cwd) {
@@ -267,6 +418,7 @@ function main() {
   args.push(prompt);
 
   const beforeSnap = snapshotGitDirty(cwd);
+  const beforeFsSnap = beforeSnap === null ? snapshotFs(cwd) : null;
   const started = Date.now();
   const res = spawnSync(cli, args, {
     cwd,
@@ -277,8 +429,9 @@ function main() {
   });
   const durationMs = Date.now() - started;
 
-  const parsed = parseJsonl(res.stdout);
+  const parsed = parseJsonl(res.stdout, cwd);
   const git = inspectGit(cwd, beforeSnap);
+  const fsDiff = !git.is_repo ? diffFsSnapshots(beforeFsSnap, snapshotFs(cwd)) : diffFsSnapshots(null, null);
   const stderr = (res.stderr || '').trim().slice(0, MAX_STDERR_CHARS);
 
   const errParts = [];
@@ -306,6 +459,8 @@ function main() {
     tokens: parsed.tokens,
     summary: parsed.summary,
     git,
+    fs: fsDiff,
+    outside_cwd_paths: parsed.outsideCwdPaths,
     error: errParts.length > 0 ? errParts.join(' | ') : null,
   };
 
