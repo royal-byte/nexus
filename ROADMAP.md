@@ -1,11 +1,11 @@
 # Multi-Model Expansion & Rename Memo
 
-> 备忘录：当前保持 `neon-ember-orchestrator` 与 `scripts/ember_exec.mjs` 现状不变，待跑完更多真实任务、接入更多执行模型后再按本备忘演进。
+> 备忘录：已完成正式改名为 `nexus`（执行脚本 `scripts/nexus_exec.mjs`，并保留 `neon-ember` 兼容触发词与 `EMBER_MODEL` 兼容变量）；后续多模型扩展按以下三档路线演进。
 
 ## 1. 多模型扩展三档路线
 
 1. **Level 1（零改代码）· `SKILL.md` 任务路由表**
-   - `ember_exec.mjs` 已原生支持 `--model <id>`，可直接调用 OpenCode 中接入的任意模型，并保留 OpenCode Desktop 会话面板与 `--session` 续跑。
+   - `nexus_exec.mjs` 已原生支持 `--model <id>` 与 `NEXUS_MODEL` 环境变量，可直接调用 OpenCode 中接入的任意模型，并保留 OpenCode Desktop 会话面板与 `--session` 续跑。
    - 在 `SKILL.md` 中补充一张简短的「任务类型 → 推荐模型」路由表（轻量高频排版/脚手架 vs 重工程重构 vs 多模态视觉自检）。
 
 2. **Level 2（下一步首选）· `models.json` Profile 别名 + 自动 Fallback**
@@ -21,9 +21,9 @@
 
 ---
 
-## 2. Skill 改名候选（「中枢」意象）
+## 2. 改名记录（已落地）
 
-未来去模型绑定、正式改名时，可从以下候选中选定，并在新 `SKILL.md` 的 `description` 中保留 `neon-ember` 兼容触发词：
+已正式选用 **`nexus`**（核心枢纽 · 联结中枢），并在 `SKILL.md` 的 `description` 中保留 `neon-ember` 兼容触发词。
 
 | 候选词 | 中文意象 | 特点与适用感 | 示例名 |
 | :--- | :--- | :--- | :--- |

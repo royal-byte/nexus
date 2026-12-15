@@ -38,7 +38,7 @@ const READ_ONLY_TOOLS = new Set([
 
 function parseArgs(argv) {
   const opts = {
-    model: process.env.EMBER_MODEL || DEFAULT_MODEL,
+    model: process.env.NEXUS_MODEL || process.env.EMBER_MODEL || DEFAULT_MODEL,
     cwd: process.cwd(),
     session: null,
     title: null,
@@ -70,13 +70,13 @@ function parseArgs(argv) {
     } else if (a === '--help' || a === '-h') {
       console.log(
         [
-          'Usage: node ember_exec.mjs [options]',
+          'Usage: node nexus_exec.mjs [options]',
           '  --prompt, -p <text>       Task brief (or use --prompt-file / stdin)',
           '  --prompt-file, -f <path>  Read task brief from UTF-8 file',
           '  --cwd <dir>               Working directory (default: current dir)',
           '  --session, -s <id>        Continue an existing OpenCode session',
           '  --title <text>            Session title in OpenCode Desktop',
-          `  --model, -m <id>          Model ID (default: $EMBER_MODEL or ${DEFAULT_MODEL})`,
+          `  --model, -m <id>          Model ID (default: $NEXUS_MODEL / $EMBER_MODEL or ${DEFAULT_MODEL})`,
           '  --worktree, -w <name>     Run in a new git worktree',
           '  --archived                Hide session from OpenCode Desktop list',
           `  --timeout <sec>           Timeout in seconds (default: ${DEFAULT_TIMEOUT_SEC})`,
